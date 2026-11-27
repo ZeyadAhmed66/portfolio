@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
+  <title id="title">Diwan book and leaf</title>
+  <desc id="desc">An open book grows a green leaf from its center on a deep forest background.</desc>
+  <rect width="512" height="512" rx="112" fill="#134636"/>
+  <path d="M91 166c0-14 10-24 24-24h45c54 0 86 35 86 91v190c0 8-9 12-15 7-31-25-68-36-113-37-16 0-27-11-27-27V166Z" fill="#f6f9f5"/>
+  <path d="M266 242c0-50 31-76 86-76h43c16 0 26 11 26 27v173c0 16-11 27-27 27-45 1-82 12-113 37-6 5-15 1-15-7V242Z" fill="#c9efc0"/>
+  <path d="M259 242c-11-78 19-142 86-173 20-10 40-14 55-13 6 0 9 3 9 9-2 48-18 87-48 116-25 24-59 44-102 61Z" fill="#43b071"/>
+  <path d="M259 242c24-56 61-99 113-132" fill="none" stroke="#bdf7b7" stroke-width="11" stroke-linecap="round"/>
+  <path d="M256 250v173" fill="none" stroke="#bdf7b7" stroke-width="8" stroke-linecap="round"/>
+</svg>

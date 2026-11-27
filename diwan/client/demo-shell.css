@@ -1,0 +1,25 @@
+@font-face { font-family: 'DM Sans'; src: url('../../assets/fonts/dm-regular.ttf') format('truetype'); font-weight: 400 600; font-display: swap; }
+@font-face { font-family: 'DM Sans'; src: url('../../assets/fonts/dm-bold.ttf') format('truetype'); font-weight: 700 900; font-display: swap; }
+@font-face { font-family: Manrope; src: url('../../assets/fonts/manrope-medium.ttf') format('truetype'); font-weight: 400 700; font-display: swap; }
+@font-face { font-family: Manrope; src: url('../../assets/fonts/manrope-extrabold.ttf') format('truetype'); font-weight: 800 900; font-display: swap; }
+#login, #profile-file, #files, #record, [data-group-voice], [data-group-file] { display: none !important; }
+:is(#shell, .workspace) { min-height: 100vh; }
+.cal-request-error {
+  margin: 4px 0 0;
+  color: #9a352d;
+  font-size: .84rem;
+  font-weight: 700;
+}
+/* Room for the calendar summary and the history alongside the month. */
+@media (min-width: 851px) {
+  .diwan-calendar .cal-side { overflow-y: auto; scrollbar-width: thin; }
+  .diwan-calendar .cal-side .cal-history-panel { flex: 1 0 186px; min-height: 186px; }
+  .diwan-calendar .cal-side .cal-selected-list {
+    grid-template-columns: 1fr;
+    max-height: 110px;
+    overflow-y: auto;
+    scrollbar-width: thin;
+  }
+  .diwan-calendar .cal-day-row { padding-block: 5px; }
+  .diwan-calendar .cal-day-row strong { overflow-wrap: anywhere; white-space: normal; }
+}
