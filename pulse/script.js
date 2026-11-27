@@ -35,49 +35,226 @@ const $ = (selector) => document.querySelector(selector);
 const h = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 const allCases = [...cases, ...nonFinalCases];
 let projectRowsShown = 100;
-const state = { month: 'All months', client: 'all', pm: 'all', section: 'all', deduction: 'all', query: '' };
+const state = { client: 'all', pm: 'all', section: 'all', deduction: 'all', query: '' };
 const dateLabel = (value) => new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${value}T12:00:00Z`));
 const scoreClass = (score) => score < 80 ? 'low' : score < 90 ? 'mid' : '';
-const unique = (field) => [...new Set(cases.map(item => item[field]))].sort();
 const filterUnique = field => [...new Set(allCases.map(item => item[field]))].sort();
-const formatScore = (value) => `${Number(value.toFixed(2))}%`;
+const formatScore = (value) => value == null ? '—' : `${Number(value.toFixed(2))}%`;
 const formatPoints = (value) => Number(value.toFixed(2));
-function pmSummaries() {
-  return unique('pm').map(name => {
-    const projects = cases.filter(item => item.pm === name).sort((a, b) => b.date.localeCompare(a.date));
-    const total = projects.reduce((sum, item) => sum + item.score, 0);
-    const components = Object.fromEntries([['communication', 28], ['deadline', 28], ['quality', 39], ['plunet', 5]].map(([key, max]) => [key, projects.reduce((sum, item) => sum + Number(item.scores?.[key] || 0), 0) / projects.length / max * 100]));
-    const tally = field => [...new Set(projects.map(item => item[field]))].map(value => ({ name: value, count: projects.filter(item => item[field] === value).length })).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
-    return { name, projects, count: projects.length, total, average: total / projects.length, best: Math.max(...projects.map(item => item.score)), components, clients: tally('client'), services: tally('section') };
+const pulseMonths = Array.from({ length: 12 }, (_, index) =>
+  new Intl.DateTimeFormat('en', { month: 'long', timeZone: 'UTC' }).format(new Date(Date.UTC(2026, index, 1))));
+const financePeriod = { mode: 'year', year: 2026, quarter: 4, month: 10, week: '2026-11-07', start: '2026-10-01', end: '2026-12-31' };
+const noPeriodProjects = '<p class="finance-empty">No projects in this period.</p>';
+let periodMode = 'quarter';
+let periodExpanded = false;
+const periodViews = new Set(['overview', 'projects', 'pms', 'pm-detail', 'clients', 'client-detail', 'export']);
+
+function selectedPulseRange() {
+  return pulsePeriodRange(financePeriod);
+}
+
+function selectedProjects(range = selectedPulseRange()) {
+  return allCases.filter(item => item.date >= range.start && item.date <= range.end);
+}
+
+function periodLabel() {
+  const { mode, year, month, quarter } = financePeriod;
+  if (mode === 'year') return `All quarters · ${year}`;
+  if (mode === 'quarter') return `Q${quarter} · ${year}`;
+  if (mode === 'month') return `${pulseMonths[month - 1]} · ${year}`;
+  const { start, end } = selectedPulseRange();
+  return `${dateLabel(start)} – ${dateLabel(end)}`;
+}
+
+function renderPeriodControl(view) {
+  const panel = $('#finance-period');
+  const badge = $('#period-badge');
+  const inline = view === 'overview' || view === 'projects';
+  badge.hidden = !periodViews.has(view);
+  panel.hidden = badge.hidden || (!inline && !periodExpanded);
+  badge.textContent = periodLabel();
+  badge.setAttribute('aria-expanded', String(!panel.hidden));
+  if (panel.hidden) return;
+  const heading = view === 'overview' ? $('#overview-view .hero-panel') :
+    document.querySelector(`#${view}-view .page-heading, #${view}-view .detail-back-row`);
+  if (heading.nextElementSibling !== panel) heading.after(panel);
+  panel.classList.toggle('workspace-period-panel', view === 'overview');
+  $('#finance-period-label').textContent = periodLabel();
+  panel.querySelectorAll('[data-period-mode]').forEach(button => {
+    button.setAttribute('aria-pressed', String(button.dataset.periodMode === periodMode));
+  });
+  panel.querySelectorAll('[data-finance-modes]').forEach(label => {
+    label.hidden = label.dataset.financeModes !== periodMode;
+  });
+  $('#finance-apply').hidden = periodMode !== 'custom';
+
+  const { year, mode, quarter, month } = financePeriod;
+  const options = $('#period-options');
+  options.hidden = !['quarter', 'month'].includes(periodMode);
+  const tab = (value, title, caption, active) => `<button type="button" data-period-option="${value}" aria-pressed="${active}"><strong>${title}</strong><small>${caption}</small></button>`;
+  const focused = options.contains(document.activeElement) ? document.activeElement.dataset.periodOption : null;
+  const scrollLeft = options.scrollLeft;
+  if (periodMode === 'quarter') {
+    options.innerHTML = tab('all', 'All quarters', `${year} · Q1–Q4`, mode === 'year') +
+      [4, 3, 2, 1].map(value => tab(value, `Q${value} · ${year}`,
+        `${pulseMonths[(value - 1) * 3]} – ${pulseMonths[value * 3 - 1]}`, mode === 'quarter' && quarter === value)).join('');
+  } else if (periodMode === 'month') {
+    options.innerHTML = pulseMonths.map((name, index) =>
+      tab(index + 1, name, year, mode === 'month' && month === index + 1)).reverse().join('');
+  }
+  options.scrollLeft = scrollLeft;
+  if (focused) options.querySelector(`[data-period-option="${focused}"]`)?.focus({ preventScroll: true });
+}
+
+function applyPeriod(mode, values = {}) {
+  Object.assign(financePeriod, { mode, ...values });
+  $('#finance-period-error').hidden = true;
+  navigate(false);
+}
+
+function groupOrdersBy(orders, field) {
+  const groups = new Map();
+  for (const order of orders) {
+    const key = field(order);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(order);
+  }
+  return groups;
+}
+
+function groupSummaries(field) {
+  const groups = groupOrdersBy(selectedProjects(), item => item[field]);
+  return Array.from(groups, ([name, orders]) => {
+    const finance = summarizeFinance(orders);
+    const projects = orders.filter(item => (!item.status || item.status === 'Final') && Number.isFinite(item.score))
+      .sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id));
+    const components = Object.fromEntries(Object.entries(insightComponents).map(([key, { max }]) => [
+      key, projects.length ? projects.reduce((sum, item) => sum + item.scores[key], 0) / projects.length / max * 100 : 0
+    ]));
+    const tally = field => Array.from(groupOrdersBy(projects, item => item[field]), ([name, items]) => ({
+      name, count: items.length
+    })).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+    return {
+      name, projects, finance, count: projects.length, average: finance.avgScore,
+      total: projects.reduce((sum, item) => sum + item.score, 0),
+      best: projects.length ? Math.max(...projects.map(item => item.score)) : null,
+      components, clients: tally('client'), services: tally('section'), pms: tally('pm')
+    };
   });
 }
 
+function rankByGp(a, b) {
+  return (b.finance.gp ?? -Infinity) - (a.finance.gp ?? -Infinity) || a.name.localeCompare(b.name);
+}
+
+function financeTrend() {
+  const range = selectedPulseRange();
+  const quarters = financePeriod.mode === 'year';
+  const first = Number(range.start.slice(5, 7)) - 1;
+  const last = Number(range.end.slice(5, 7)) - 1;
+  const year = Number(range.start.slice(0, 4));
+  const totalMonths = (Number(range.end.slice(0, 4)) - year) * 12 + last - first + 1;
+  // Keep multi-year custom comparisons readable by grouping full and partial years.
+  const stride = quarters ? 3 : totalMonths > 24 ? 12 : 1;
+  const begin = stride === 12 ? 0 : first;
+  const result = [];
+  for (let offset = begin; offset < first + totalMonths; offset += stride) {
+    const start = pulseDate(year, offset);
+    const end = pulseDate(year, offset + stride, 0);
+    const partial = { start: start < range.start ? range.start : start, end: end > range.end ? range.end : end };
+    const name = quarters ? `Q${offset / 3 + 1} ${year}` : stride === 12 ? start.slice(0, 4) :
+      `${pulseMonths[offset % 12].slice(0, 3)}${totalMonths > 12 || year !== Number(range.end.slice(0, 4)) ? ' ' + start.slice(0, 4) : ''}`;
+    result.push({ name, finance: summarizeFinance(selectedProjects(partial)) });
+  }
+  $('#finance-trend-title').textContent = `Projects by ${quarters ? 'quarter' : stride === 12 ? 'year' : 'month'}`;
+  $('#finance-trend-label').textContent = `Revenue · GP · projects${quarters ? ' in ' + year : ''}`;
+  return result;
+}
+
+const chartMetrics = [
+  { key: 'revenue', label: 'Revenue', title: 'Total revenue' },
+  { key: 'gp', label: 'GP', title: 'Total GP' },
+  { key: 'projects', label: 'Projects', title: 'Total projects' }
+];
+const compactDollars = new Intl.NumberFormat('en-US', {
+  style: 'currency', currency: 'USD', notation: 'compact', maximumFractionDigits: 1
+});
+const compactDollarsSmall = new Intl.NumberFormat('en-US', {
+  style: 'currency', currency: 'USD', notation: 'compact', maximumFractionDigits: 0
+});
+
+function seriesMax(rows, key) {
+  return Math.max(1, ...rows.map(({ finance }) => Math.abs(finance[key] ?? 0)));
+}
+
+function groupedPeriodChart(rows) {
+  const metrics = chartMetrics.map(metric => ({ ...metric, max: seriesMax(rows, metric.key) }));
+  const legend = metrics.map(metric => `<span class="series-${metric.key}">${metric.label}</span>`).join('');
+  const groups = rows.map(({ name, finance }) => `<div class="trend-group"><div class="trend-bars">
+    ${metrics.map(({ key, label, max }) => {
+      const amount = finance.projects ? finance[key] : 0;
+      const height = Math.abs(amount ?? 0) / max * 100;
+      const display = key === 'projects' ? amount : amount == null ? '—' : compactDollars.format(amount);
+      const full = key === 'projects' ? amount : financeMoney(amount);
+      const small = key === 'projects' || amount == null ? display : compactDollarsSmall.format(amount);
+      return `<div class="trend-bar-slot" role="img" aria-label="${h(name)} · ${label} ${full}" title="${label} ${full}" style="--bar-size:${height}%">
+        <span class="trend-value"><span class="trend-value-wide">${display}</span><span class="trend-value-small">${small}</span></span><span class="trend-bar series-${key}"></span></div>`;
+    }).join('')}</div><strong>${h(name)}</strong></div>`).join('');
+  return `<div class="trend-legend" title="Each metric uses its own scale">${legend}</div>
+    <div class="trend-scroll"><div class="trend-groups" style="--group-count:${rows.length}">${groups}</div></div>`;
+}
+
+function topClientsChart(rows) {
+  const max = seriesMax(rows, 'gp');
+  return rows.map(({ name, finance }) => `<a class="top-client-row" href="#client/${encodeURIComponent(name)}">
+    <strong>${h(name)}</strong><span class="pm-bar-track"><span class="pm-bar-fill series-gp" style="width:${Math.abs(finance.gp ?? 0) / max * 100}%"></span></span>
+    <b>${financeMoney(finance.gp)}</b></a>`).join('') || noPeriodProjects;
+}
+
+function clientFinanceChart(rows) {
+  const metrics = chartMetrics.map(metric => ({ ...metric, max: seriesMax(rows, metric.key) }));
+  return rows.map(({ name, finance }) => `<a class="client-finance-row" href="#client/${encodeURIComponent(name)}">
+    <strong>${h(name)}</strong><span class="client-finance-series">${metrics.map(({ key, title, max }) => `<span class="client-finance-metric">
+      <span>${title}</span><span class="pm-bar-track"><span class="pm-bar-fill series-${key}" style="width:${Math.abs(finance[key] ?? 0) / max * 100}%"></span></span>
+      <b>${key === 'projects' ? finance.projects : financeMoney(finance[key])}</b></span>`).join('')}</span></a>`).join('') || noPeriodProjects;
+}
+
+function financeCoverage(finance) {
+  return `${finance.count} of ${finance.projects} projects with paired USD figures`;
+}
 
 function renderOverview() {
-  const average = cases.reduce((sum, item) => sum + item.score, 0) / cases.length;
-  const months = [...new Set(allCases.map(item => item.month))].sort((a, b) => Date.parse('1 ' + b) - Date.parse('1 ' + a));
-  const stats = [
-    ['All demo projects', allCases.length, `${cases.length} final · ${nonFinalCases.length} not final`, 'projects'],
-    ['Average score', formatScore(average), `${cases.length} final demo records`, 'activity'],
-    ['Clients', unique('client').length, 'In this selection', 'users'],
-    ['PMs represented', unique('pm').length, 'In this selection', 'briefcase']
+  const projects = selectedProjects();
+  const finance = summarizeFinance(projects);
+  const clientData = groupSummaries('client').sort(rankByGp);
+  const pmData = groupSummaries('pm');
+  const financialTotals = [
+    ['Total revenue', financeMoney(finance.revenue), `USD · ${finance.count} projects with financials`],
+    ['Total GP', financeMoney(finance.gp), `USD · ${finance.count} projects with financials`],
+    ['Total projects', finance.projects, `${finance.scored} final · ${finance.projects - finance.scored} not final`]
   ];
-  document.querySelector('.nav-count').textContent = allCases.length;
-  $('#hero-count-note').textContent = `${cases.length} final evaluations · ${nonFinalCases.length} not final · ${cases.filter(item => item.hasAudit).length} full audits · ${window.pulsesDemo ? "fictional dataset" : "snapshot"} ${snapshotDate}`;
-  $('#overview-selection-note').textContent = `Final evaluations · ${cases.length} orders`;
-  $('#footer-snapshot').textContent = `${cases.length} final demo records, ${window.pulsesDemo ? "generated for this demo" : "generated"} ${snapshotDate}`;
+  const stats = [
+    ['Average score', formatScore(finance.avgScore), `${finance.scored} final demo records`, 'activity'],
+    ['Clients', clientData.length, 'In this selection', 'users'],
+    ['PMs represented', pmData.length, 'In this selection', 'briefcase']
+  ];
+  $('#period-summary').innerHTML = financialTotals.map(([label, value, detail]) => `<div class="period-total"><span>${label}</span><strong>${value}</strong><small>${detail}</small></div>`).join('');
+  document.querySelector('.nav-count').textContent = projects.length;
+  $('#hero-count-note').textContent = `${cases.length} published demo scores · ${allCases.length} fictional projects`;
+  $('#overview-selection-note').textContent = `Final evaluations · ${finance.scored} projects`;
+  $('#footer-snapshot').textContent = `${cases.length} final demo records, generated for this demo ${snapshotDate}`;
   $('#stat-grid').innerHTML = stats.map(([title, value, foot, iconName]) => `<div class="stat-card"><div class="stat-top"><span>${title}</span><span class="stat-icon">${icon(iconName)}</span></div><span class="stat-value">${value}</span><span class="stat-foot">${foot}</span></div>`).join('');
-  const maxMonthCount = Math.max(...months.map(month => cases.filter(item => item.month === month).length));
-  $('#month-chart').innerHTML = months.map((month, index) => { const count = cases.filter(item => item.month === month).length; return `<div class="month-column ${index === 0 ? 'current' : ''}"><span class="count">${count}</span><span class="bar" style="height:${Math.round(count / maxMonthCount * 92)}px"></span><span class="label">${month.split(' ')[0]}</span></div>`; }).join('');
-  const clientCounts = unique('client').map(client => [client, cases.filter(item => item.client === client).length]).sort((a, b) => b[1] - a[1]);
-  const maxClientCount = Math.max(...clientCounts.map(([, count]) => count));
-  $('#client-chart').innerHTML = clientCounts.slice(0, 10).map(([client, count]) => `<div class="client-item"><span title="${h(client)}">${h(client)}</span><span class="track"><span class="fill" style="display:block;width:${count / maxClientCount * 100}%"></span></span><span>${count}</span></div>`).join('');
-  const pmData = pmSummaries();
-  const maxCount = Math.max(...pmData.map(item => item.count));
-  const busiest = pmData.filter(item => item.count === maxCount);
-  const bestPM = pmData.slice().sort((a, b) => b.average - a.average)[0];
-  $('#pm-overview').innerHTML = `<a class="pm-spotlight" href="#pms"><span class="pm-spotlight-icon">${icon('projects')}</span><span class="pm-spotlight-label">MOST PROJECTS</span><strong>${maxCount} projects</strong><span class="pm-spotlight-name">${busiest.map(item => h(item.name)).join(' &amp; ')}</span><span class="pm-spotlight-foot">${busiest.length > 1 ? 'Shared lead in project volume' : 'Highest project volume'} ${icon('arrow-right')}</span></a><a class="pm-spotlight pm-spotlight-score" href="#pms"><span class="pm-spotlight-icon">${icon('activity')}</span><span class="pm-spotlight-label">BEST AVERAGE SCORE</span><strong>${formatScore(bestPM.average)}</strong><span class="pm-spotlight-name">${h(bestPM.name)} · ${bestPM.count} projects</span><span class="pm-spotlight-foot">Across selected orders ${icon('arrow-right')}</span></a>`;
-  $('#recent-projects').innerHTML = allCases.slice().sort((a, b) => b.sheetRow - a.sheetRow).slice(0, 5).map(item => `<button class="recent-item" data-open="${item.id}"><span class="case-icon">${icon('file')}</span><span><strong class="order-id">${h(item.id)}</strong>${item.scoreChanged ? `<span class="score-changed-badge">Changed</span>` : ''}<small class="project-name">${h(item.name)}</small></span><span class="recent-meta">${h(item.client)}</span><span class="recent-meta">${dateLabel(item.date)}</span>${item.status ? `<span class="status-chip ${item.status === 'Canceled' ? 'canceled' : 'pending'}">${h(item.status)}</span>` : `<span class="score-chip ${scoreClass(item.score)}">${formatScore(item.score)}</span>`}<span class="recent-arrow">${icon('arrow-right')}</span></button>`).join('');
+  $('#month-chart').innerHTML = groupedPeriodChart(financeTrend());
+  $('#client-chart').innerHTML = topClientsChart(clientData.slice(0, 10));
+  $('#top-clients-period').textContent = `Total GP · ${periodLabel()}`;
+  const maxProjects = Math.max(0, ...pmData.map(item => item.finance.projects));
+  const busiest = pmData.filter(item => item.finance.projects === maxProjects).sort((a, b) => a.name.localeCompare(b.name));
+  const best = pmData.filter(item => item.average != null).sort((a, b) => b.average - a.average)[0];
+  const spotlight = (title, value, item, foot, iconName) => `<a class="pm-spotlight" href="#pms"><span class="pm-spotlight-icon">${icon(iconName)}</span><span class="pm-spotlight-label">${title}</span><strong>${value}</strong><span class="pm-spotlight-name">${h(item?.name || 'No projects in period')}</span><span class="pm-spotlight-foot">${foot} ${icon('arrow-right')}</span></a>`;
+  $('#pm-overview').innerHTML = busiest.length ? spotlight('MOST PROJECTS', `${maxProjects} projects`, { name: busiest.map(item => item.name).join(' & ') },
+    busiest.length > 1 ? 'Shared lead in project volume' : 'Highest project volume', 'projects') +
+    spotlight('BEST AVERAGE SCORE', formatScore(best?.average), best && { name: `${best.name} · ${best.count} projects` }, 'Across selected orders', 'activity') : noPeriodProjects;
+  $('#recent-projects').innerHTML = projects.slice().sort((a, b) => b.date.localeCompare(a.date) || b.sheetRow - a.sheetRow).slice(0, 5).map(item => `<button class="recent-item" data-open="${item.id}"><span class="case-icon">${icon('file')}</span><span><strong class="order-id">${h(item.id)}</strong>${item.scoreChanged ? `<span class="score-changed-badge">Changed</span>` : ''}<small class="project-name">${h(item.name)}</small></span><span class="recent-meta">${h(item.client)}</span><span class="recent-meta">${dateLabel(item.date)}</span>${item.status ? `<span class="status-chip ${item.status === 'Canceled' ? 'canceled' : 'pending'}">${h(item.status)}</span>` : `<span class="score-chip ${scoreClass(item.score)}">${formatScore(item.score)}</span>`}<span class="recent-arrow">${icon('arrow-right')}</span></button>`).join('') || noPeriodProjects;
 }
 
 const filterNames = { client: 'Client', pm: 'PM', section: 'Service' };
@@ -127,17 +304,11 @@ function openFilter(root) {
   if (chosen) chosen.focus();
 }
 
-function renderMonths() {
-  const options = ['All months', ...[...new Set(allCases.map(item => item.month))].sort((a, b) => Date.parse('1 ' + b) - Date.parse('1 ' + a))];
-  $('#month-tabs').innerHTML = options.map(month => `<button class="month-tab ${state.month === month ? 'active' : ''}" data-month="${month}">${h(month)}</button>`).join('');
-}
-
 function filteredCases() {
-  return allCases.filter(item => (state.month === 'All months' || item.month === state.month) && (state.client === 'all' || item.client === state.client) && (state.pm === 'all' || item.pm === state.pm) && (state.section === 'all' || item.section === state.section) && (state.deduction === 'all' || (!item.status && deductionLoss(item,state.deduction) > .005)) && (!state.query || `${item.id} ${item.name} ${item.client} ${item.pm}`.toLowerCase().includes(state.query)));
+  return selectedProjects().filter(item => (state.client === 'all' || item.client === state.client) && (state.pm === 'all' || item.pm === state.pm) && (state.section === 'all' || item.section === state.section) && (state.deduction === 'all' || (!item.status && deductionLoss(item,state.deduction) > .005)) && (!state.query || `${item.id} ${item.name} ${item.client} ${item.pm}`.toLowerCase().includes(state.query)));
 }
 
 function renderProjects() {
-  renderMonths();
   const rows = filteredCases().sort((a, b) => b.date.localeCompare(a.date));
   $('#library-count').textContent = `${rows.length} ${rows.length === 1 ? 'project' : 'projects'}`;
   const deductionNote = $('#deduction-filter-note');
@@ -151,17 +322,91 @@ function renderProjects() {
   if (more) { more.hidden = rows.length <= projectRowsShown; more.textContent = 'Show more projects (' + Math.min(100, rows.length - projectRowsShown) + ' of ' + (rows.length - projectRowsShown) + ')'; }
 }
 
-function renderPMs() {
-  const data = pmSummaries();
-  const byScore = data.slice().sort((a, b) => b.average - a.average);
-  const maxCount = Math.max(...data.map(item => item.count));
-  const topCount = data.filter(item => item.count === maxCount);
-  const topAverage = byScore[0];
-  $('#pm-stats').innerHTML = `<div class="pm-stat"><span>PMs reviewed</span><strong>${data.length}</strong><small>In selected orders</small></div><div class="pm-stat"><span>Projects analyzed</span><strong>${cases.length}</strong><small>In selected orders</small></div><div class="pm-stat"><span>Most projects</span><strong>${maxCount}</strong><small>${topCount.map(item => h(item.name)).join(' &amp; ')}</small></div><div class="pm-stat pm-stat-highlight"><span>Highest PM average</span><strong>${formatScore(topAverage.average)}</strong><small>${h(topAverage.name)} · ${topAverage.count} projects</small></div>`;
-  $('#pm-volume-chart').innerHTML = data.slice().sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)).map(item => `<div class="pm-bar-row"><span class="pm-bar-name">${h(item.name)}</span><span class="pm-bar-track"><span class="pm-bar-fill" style="width:${item.count / maxCount * 100}%"></span></span><b>${item.count}</b></div>`).join('');
-  $('#pm-score-chart').innerHTML = byScore.map(item => `<div class="pm-bar-row"><span class="pm-bar-name">${h(item.name)}</span><span class="pm-bar-track"><span class="pm-bar-fill pm-score-fill" style="width:${item.average}%"></span></span><b>${formatScore(item.average)}</b></div>`).join('');
-  $('#pm-cards').innerHTML = byScore.map((item, index) => `<article class="pm-card"><a class="pm-card-summary" href="#pm/${encodeURIComponent(item.name)}" aria-label="Open profile for ${h(item.name)}"><div class="pm-card-head"><span class="pm-avatar">${h(item.name.split(' ').map(part => part[0]).slice(0, 2).join(''))}</span><div><span class="pm-rank">${index === 0 ? 'TOP AVERAGE SCORE' : `RANK ${index + 1} BY AVERAGE`}</span><h3>${h(item.name)}</h3></div><span class="pm-card-count">${item.count} ${item.count === 1 ? 'project' : 'projects'}</span></div><div class="pm-card-main"><div><span>Average score</span><strong>${formatScore(item.average)}</strong></div><div><span>Total project points</span><strong>${formatPoints(item.total)}</strong></div><div><span>Best project</span><strong>${formatScore(item.best)}</strong></div></div><span class="pm-card-open">View PM profile ${icon('arrow-right')}</span></a><div class="pm-card-projects"><div class="pm-card-projects-title">LATEST PROJECTS</div>${item.projects.slice(0, 5).map(project => `<button class="pm-project" data-open="${project.id}"><span><b>${h(project.id)}</b><small>${h(project.name)}</small></span><span class="score-chip ${scoreClass(project.score)}">${formatScore(project.score)}</span>${icon('arrow-right')}</button>`).join('')}<a class="pm-see-more" href="#projects?pm=${encodeURIComponent(item.name)}" aria-label="See all projects for ${h(item.name)}">See more ${icon('arrow-right')}</a></div></article>`).join('');
+function dashboardMetric(label, value, detail = '', highlight = false) {
+  return `<div class="pm-stat${highlight ? ' pm-stat-highlight' : ''}"><span>${label}</span><strong>${value}</strong><small>${detail}</small></div>`;
 }
+
+function financePanel(finance, fields, title = 'Financial summary', pendingMargin = false) {
+  const values = {
+    revenue: ['Total revenue', financeMoney(finance.revenue)],
+    gp: ['Total GP', financeMoney(finance.gp)],
+    margin: ['GP %', pendingMargin && finance.margin == null ? 'Pending' : financePercent(finance.margin)],
+    expenses: ['Total expenses', financeMoney(finance.expenses)],
+    avgRevenue: ['Avg. revenue / project', financeMoney(finance.avgRevenue)],
+    avgGp: ['Avg. GP / project', financeMoney(finance.avgGp)]
+  };
+  return `<section class="panel finance-detail-panel"><div class="panel-heading"><div><h2>${title}</h2><p>Fictional figures · USD</p></div><span class="panel-icon">${icon('chart')}</span></div>
+    <dl class="finance-detail-metrics">${fields.map(key => `<div><dt>${values[key][0]}</dt><dd>${values[key][1]}</dd></div>`).join('')}</dl>
+    <p class="finance-detail-note">${title === 'Project financials' ? 'Expenses use revenue minus gross profit.' : financeCoverage(finance) + '. Per-project averages use that financial project count.'}</p></section>`;
+}
+
+function pmBarChart(data, getAmount, format, score = false) {
+  const sorted = data.slice().sort((a, b) => (getAmount(b) ?? -Infinity) - (getAmount(a) ?? -Infinity) || a.name.localeCompare(b.name));
+  const max = score ? 100 : Math.max(1, ...sorted.map(item => Math.abs(getAmount(item))));
+  return sorted.map(item => {
+    const value = getAmount(item);
+    return `<a class="pm-bar-row client-bar-link finance-pm-bar" href="#pm/${encodeURIComponent(item.name)}"><span class="pm-bar-name">${h(item.name)}</span><span class="pm-bar-track"><span class="pm-bar-fill ${score ? 'pm-score-fill' : ''}" style="width:${Math.abs(value ?? 0) / max * 100}%"></span></span><b>${format(value)}</b></a>`;
+  }).join('') || noPeriodProjects;
+}
+
+let pmSortKey = 'gp';
+const pmSortLabels = { gp: 'total GP', avgGp: 'average GP', avgScore: 'average score' };
+
+function renderPMs() {
+  const data = groupSummaries('pm');
+  const scoredPMs = data.filter(item => item.count);
+  const busiest = scoredPMs.slice().sort((a, b) => b.count - a.count)[0];
+  const best = scoredPMs.slice().sort((a, b) => b.average - a.average)[0];
+  const finance = summarizeFinance(selectedProjects());
+  $('#pm-stats').innerHTML = [
+    dashboardMetric('PMs reviewed', scoredPMs.length, 'In selected orders'),
+    dashboardMetric('Projects analyzed', finance.scored, 'In selected orders'),
+    dashboardMetric('Most projects', busiest?.count ?? 0, h(scoredPMs.filter(item => item.count === busiest?.count).map(item => item.name).join(' & '))),
+    dashboardMetric('Highest PM average', formatScore(best?.average), best ? `${h(best.name)} · ${best.count} projects` : '', true)
+  ].join('');
+  $('#pm-volume-chart').innerHTML = pmBarChart(data, item => item.finance.projects, String);
+  $('#pm-score-chart').innerHTML = pmBarChart(data, item => item.average, formatScore, true);
+  $('#pm-gp-chart').innerHTML = pmBarChart(data, item => item.finance.gp, financeMoney);
+  $('#pm-avg-gp-chart').innerHTML = pmBarChart(data, item => item.finance.avgGp, financeMoney);
+  renderPMCards(data);
+}
+
+function renderPMCards(data) {
+  document.querySelectorAll('[data-pm-sort]').forEach(button => {
+    button.setAttribute('aria-pressed', String(button.dataset.pmSort === pmSortKey));
+  });
+  const ranked = data.slice().sort((a, b) =>
+    (b.finance[pmSortKey] ?? -Infinity) - (a.finance[pmSortKey] ?? -Infinity) || a.name.localeCompare(b.name));
+  $('#pm-cards').innerHTML = ranked.map((item, index) => {
+    const { finance } = item;
+    const rank = finance[pmSortKey] == null ? 'PROJECT MANAGER' :
+      (index ? `Rank ${index + 1} by` : 'Top') + ' ' + pmSortLabels[pmSortKey];
+    return `<article class="pm-card">
+      <a class="pm-card-summary" href="#pm/${encodeURIComponent(item.name)}"><div class="pm-card-head"><span class="pm-avatar">${h(item.name.split(' ').map(part => part[0]).slice(0, 2).join(''))}</span><div><span class="pm-rank">${rank}</span><h3>${h(item.name)}</h3></div><span class="pm-card-count">${item.count} ${item.count === 1 ? 'project' : 'projects'}</span></div>
+      <div class="pm-card-main">
+        <div><span>Average score</span><strong>${formatScore(item.average)}</strong></div>
+        <div><span>Total project points</span><strong>${item.count ? formatPoints(item.total) : '—'}</strong></div>
+        <div><span>Best project</span><strong>${formatScore(item.best)}</strong></div>
+      </div>
+      <div class="pm-card-finance"><div class="pm-card-projects-title">Financials · ${finance.count} ${finance.count === 1 ? 'project' : 'projects'} with USD figures</div>
+        <div class="finance-card-metrics">
+          <div><span>Total revenue</span><strong>${financeMoney(finance.revenue)}</strong></div>
+          <div><span>Total GP</span><strong>${financeMoney(finance.gp)}</strong></div>
+          <div><span>Total projects</span><strong>${finance.projects}</strong></div>
+          <div><span>Avg. GP / project</span><strong>${financeMoney(finance.avgGp)}</strong></div>
+        </div>
+      </div>
+      <span class="pm-card-open">View PM profile ${icon('arrow-right')}</span></a>
+      <div class="pm-card-projects"><div class="pm-card-projects-title">LATEST PROJECTS</div>${item.projects.slice(0, 5).map(project => `<button class="pm-project" data-open="${project.id}"><span><b>${h(project.id)}</b><small>${h(project.name)}</small></span><span class="score-chip ${scoreClass(project.score)}">${formatScore(project.score)}</span>${icon('arrow-right')}</button>`).join('') || '<p class="finance-empty">No published scores in this period.</p>'}<a class="pm-see-more" href="#projects?pm=${encodeURIComponent(item.name)}">See more ${icon('arrow-right')}</a></div></article>`;
+  }).join('') || noPeriodProjects;
+}
+
+document.querySelector('.pm-sort').addEventListener('click', event => {
+  const button = event.target.closest('[data-pm-sort]');
+  if (!button) return;
+  pmSortKey = button.dataset.pmSort;
+  renderPMCards(groupSummaries('pm'));
+});
 
 const insightComponents = {communication:{label:'Communication',max:28},deadline:{label:'Deadline',max:28},quality:{label:'Quality',max:39},plunet:{label:'Plunet',max:5}};
 const deductionLabels = {communication:'Communication',client_communication:'Client communication',deadline:'Deadline',quality:'Quality',plunet:'Plunet'};
@@ -219,8 +464,14 @@ function clientVolumeTrend(projects) {
   return `${latest}: ${count(latest)} final orders. ${prior}: ${count(prior)} final orders. The latest month may still be incomplete; order count alone does not measure client satisfaction.`;
 }
 function renderPMDetail(name) {
-  const pm = pmSummaries().find(item => item.name === name);
-  if (!pm) return false;
+  const pm = groupSummaries('pm').find(item => item.name === name);
+  if (!allCases.some(item => item.pm === name)) return false;
+  const header = `<div class="detail-hero"><span class="eyebrow">PM / PERFORMANCE SNAPSHOT</span><h1>${h(name)}</h1><p>${pm?.finance.projects ?? 0} projects · ${pm?.count ?? 0} with published scores</p></div>`;
+  const financials = pm ? financePanel(pm.finance, ['revenue', 'gp', 'avgGp']) : '';
+  if (!pm?.count) {
+    $('#pm-detail-content').innerHTML = header + financials + (pm ? '<p class="finance-empty">No published scores in this period.</p>' : noPeriodProjects);
+    return true;
+  }
   const componentLabels = { communication: 'Communication', deadline: 'Deadline', quality: 'Quality', plunet: 'Plunet' };
   const componentMax = { communication: 28, deadline: 28, quality: 39, plunet: 5 };
   const signals = componentSignals(pm.projects);
@@ -231,14 +482,14 @@ function renderPMDetail(name) {
   const recurrence = weakness.affected >= 2 && weakness.affected / pm.count >= .3 ? 'Recurring in this sample' : weakness.affected ? 'Seen in selected orders' : 'No deduction recorded';
   const trend = scoreTrend(pm.projects);
   $('#pm-detail-content').innerHTML = `
-    <div class="detail-hero"><span class="eyebrow">PM / PERFORMANCE SNAPSHOT</span><h1>${h(pm.name)}</h1><p>${pm.count} final projects · ${pm.clients.length} clients · ${pm.services.length} service types</p></div>
+    ${header}${financials}
     <div class="client-profile-grid pm-profile-grid">
       <div class="client-profile-stat"><span>Average total</span><strong>${formatScore(pm.average)}</strong><small>Equal-weight final orders</small></div>
       <div class="client-profile-stat"><span>Final projects</span><strong>${pm.count}</strong><small>In the current Sheet</small></div>
       <div class="client-profile-stat"><span>Clients served</span><strong>${pm.clients.length}</strong><small>Across these final projects</small></div>
       <div class="client-profile-stat"><span>Best project score</span><strong>${formatScore(pm.best)}</strong><small>Highest individual order</small></div>
     </div>
-    <div class="pm-note"><span>${icon('activity')}</span><span>This profile uses simple averages of Final demo orders. The official PM-period result requires the eligible order set and Plunet USD price weighting.</span></div>
+    <div class="pm-note"><span>${icon('activity')}</span><span>Each Final demo order contributes equally to the average score.</span></div>
     <div class="client-detail-columns">
       <div class="panel client-detail-panel"><span class="eyebrow">SCORE BREAKDOWN</span><h2>Average component result</h2>
         ${Object.entries(pm.components).map(([key, value]) => `<div class="client-component"><span>${componentLabels[key]}</span><div class="pm-bar-track"><span class="pm-bar-fill ${value < 99.995 ? 'client-deducted' : ''}" style="width:${Math.max(0, Math.min(100, value))}%"></span></div><b>${formatScore(value)}</b></div>`).join('')}
@@ -267,36 +518,36 @@ function renderPMDetail(name) {
   return true;
 }
 
-function clientSummaries() {
-  return unique('client').map(name => {
-    const projects = cases.filter(item => item.client === name).sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id));
-    const average = projects.reduce((sum, item) => sum + item.score, 0) / projects.length;
-    const components = Object.fromEntries([['communication', 28], ['deadline', 28], ['quality', 39], ['plunet', 5]].map(([key, max]) => [key, projects.reduce((sum, item) => sum + Number(item.scores?.[key] || 0), 0) / projects.length / max * 100]));
-    const tally = field => [...new Set(projects.map(item => item[field]))].map(value => ({ name: value, count: projects.filter(item => item[field] === value).length })).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
-    const spend = {};
-    for (const project of projects) {
-      const price = String(project.price || '').trim().match(/^([\d,]+(?:\.\d+)?)\s+([A-Z]{3})$/);
-      if (price) spend[price[2]] = (spend[price[2]] || 0) + Number(price[1].replaceAll(',', ''));
-    }
-    return { name, projects, count: projects.length, average, components, services: tally('section'), pms: tally('pm'), spend };
-  });
-}
-function clientSpendText(spend) {
-  const entries = Object.entries(spend).sort(([a], [b]) => a.localeCompare(b));
-  return entries.length ? entries.map(([currency, amount]) => `${new Intl.NumberFormat('en-US', { maximumFractionDigits: 2, minimumFractionDigits: 2 }).format(amount)} ${currency}`).join(' · ') : 'No parseable price in source rows';
-}
 function renderClients() {
-  const data = clientSummaries().sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
-  if (!data.length) return;
-  const top = data[0], maxCount = top.count;
-  const average = cases.reduce((sum, item) => sum + item.score, 0) / cases.length;
-  $('#client-stats').innerHTML = `<div class="pm-stat"><span>Clients reviewed</span><strong>${data.length}</strong><small>With final orders</small></div><div class="pm-stat"><span>Final projects</span><strong>${cases.length}</strong><small>Across client accounts</small></div><div class="pm-stat"><span>Most projects</span><strong>${top.count}</strong><small>${h(top.name)}</small></div><div class="pm-stat pm-stat-highlight"><span>Average inspected score</span><strong>${formatScore(average)}</strong><small>Equal-weight order average</small></div>`;
-  $('#client-volume-chart').innerHTML = data.slice(0, 12).map(item => `<a class="pm-bar-row client-bar-link" href="#client/${encodeURIComponent(item.name)}"><span class="pm-bar-name">${h(item.name)}</span><span class="pm-bar-track"><span class="pm-bar-fill" style="width:${item.count / maxCount * 100}%"></span></span><b>${item.count}</b></a>`).join('');
-  $('#client-cards').innerHTML = data.map(item => `<a class="client-card" href="#client/${encodeURIComponent(item.name)}"><div><span class="eyebrow">CLIENT ACCOUNT</span><h3><span>${h(item.name)}</span></h3><p>${h(item.services.slice(0, 2).map(x => x.name).join(' · '))}</p></div><div class="client-card-metrics"><span><b>${item.count}</b> projects</span><span><b>${formatScore(item.average)}</b> average</span></div><span class="client-card-foot"><span>Lead PM: <strong>${h(item.pms[0].name)}</strong> (${item.pms[0].count})</span> ${icon('arrow-right')}</span></a>`).join('');
+  const data = groupSummaries('client').sort((a, b) => b.finance.projects - a.finance.projects || a.name.localeCompare(b.name));
+  const finance = summarizeFinance(selectedProjects());
+  const top = data[0];
+  $('#client-stats').innerHTML = [
+    dashboardMetric('Clients', data.length, 'With demo projects'),
+    dashboardMetric('Final projects', finance.scored, 'Across client accounts'),
+    dashboardMetric('Most projects', top?.finance.projects ?? 0, h(top?.name)),
+    dashboardMetric('Average inspected score', formatScore(finance.avgScore), 'Equal-weight order average', true)
+  ].join('');
+  $('#client-volume-chart').innerHTML = clientFinanceChart(data.slice().sort(rankByGp).slice(0, 12));
+  $('#client-cards').innerHTML = data.map(item => `<a class="client-card" href="#client/${encodeURIComponent(item.name)}">
+    <div><span class="eyebrow">CLIENT ACCOUNT</span><h3><span>${h(item.name)}</span></h3><p>${h(item.services.slice(0, 2).map(x => x.name).join(' · '))}</p></div>
+    <div class="client-card-metrics">
+      <div><span>Projects</span><b>${item.finance.projects}</b></div>
+      <div><span>Avg. score</span><b>${formatScore(item.average)}</b></div>
+      <div><span>Avg. revenue / project</span><b>${financeMoney(item.finance.avgRevenue)}</b></div>
+      <div><span>Avg. GP / project</span><b>${financeMoney(item.finance.avgGp)}</b></div>
+    </div><span class="client-card-foot"><span>${item.pms.length ? `Lead PM: <strong>${h(item.pms[0].name)}</strong> (${item.pms[0].count}) · ${item.finance.projects} projects` : 'View client profile'}</span> ${icon('arrow-right')}</span></a>`).join('') || noPeriodProjects;
 }
+
 function renderClientDetail(name) {
-  const client = clientSummaries().find(item => item.name === name);
-  if (!client) return false;
+  const client = groupSummaries('client').find(item => item.name === name);
+  if (!allCases.some(item => item.client === name)) return false;
+  const header = `<div class="detail-hero"><span class="eyebrow">CLIENT / ACCOUNT SNAPSHOT</span><h1>${h(name)}</h1><p>${client?.finance.projects ?? 0} projects · ${client?.count ?? 0} with published scores</p></div>`;
+  const financials = client ? financePanel(client.finance, ['revenue', 'gp', 'margin', 'expenses', 'avgRevenue', 'avgGp']) : '';
+  if (!client?.count) {
+    $('#client-detail-content').innerHTML = header + financials + (client ? '<p class="finance-empty">No published scores in this period.</p>' : noPeriodProjects);
+    return true;
+  }
   const componentLabels = { communication: 'Communication', deadline: 'Deadline', quality: 'Quality', plunet: 'Plunet' };
   const lowest = Object.entries(client.components).sort((a, b) => a[1] - b[1])[0];
   const deducted = client.projects.filter(item => item.score < 99.995);
@@ -313,7 +564,7 @@ function renderClientDetail(name) {
   const healthClass = incomplete || recent.length < 3 ? 'watch' : concernCount === 0 ? 'positive' : recentQuality >= 2 || concernCount >= 4 ? 'attention' : 'watch';
   const trend = scoreTrend(client.projects);
   const volume = clientVolumeTrend(client.projects);
-  $('#client-detail-content').innerHTML = `<div class="detail-hero"><span class="eyebrow">CLIENT / ACCOUNT SNAPSHOT</span><h1>${h(client.name)}</h1><p>${client.count} final projects · ${client.services.length} service types · lead PM ${h(client.pms[0].name)}</p></div><div class="client-profile-grid"><div class="client-profile-stat"><span>Average total</span><strong>${formatScore(client.average)}</strong><small>Equal-weight final orders</small></div><div class="client-profile-stat"><span>Projects</span><strong>${client.count}</strong><small>From final demo records</small></div><div class="client-profile-stat"><span>Order value by currency</span><strong class="client-money">${h(clientSpendText(client.spend))}</strong><small>Original row prices, no currency conversion</small></div><div class="client-profile-stat"><span>Lead PM</span><strong class="client-money">${h(client.pms[0].name)}</strong><small>${client.pms[0].count} of ${client.count} projects</small></div></div><div class="client-detail-columns"><div class="panel client-detail-panel"><span class="eyebrow">SCORE BREAKDOWN</span><h2>Average component result</h2>${Object.entries(client.components).map(([key, value]) => `<div class="client-component"><span>${componentLabels[key]}</span><div class="pm-bar-track"><span class="pm-bar-fill ${value < 99.995 ? 'client-deducted' : ''}" style="width:${Math.max(0,Math.min(100,value))}%"></span></div><b>${formatScore(value)}</b></div>`).join('')}<p class="client-method">Each component is shown as a percentage of its current Sheet weight: 28 / 28 / 39 / 5 points.</p></div><div class="panel client-detail-panel"><span class="eyebrow">CLIENT EXPERIENCE SIGNALS</span><h2>What the audits can tell us</h2><div class="insight-summary ${healthClass}"><strong>${h(health)}</strong><span>In the latest ${recent.length} final orders: ${recentQuality} quality, ${recentDeadline} deadline, and ${recentCommunication} communication deductions. These are inspected delivery signals, not a client happiness score.</span></div><div class="insight-bars">${clientFacing.map(signal => signalRow(signal,'client',client.name,signal.observed)).join('')}</div><p><b>Recent score direction:</b> ${h(trend.text)}</p><p><b>Project volume:</b> ${h(volume)}</p><h3>Where to focus</h3><p>${leading.affected ? `${h(leading.label)} has the largest average loss across client communication, deadline, and quality. Review the linked orders and check the underlying client correspondence before contacting the client.` : 'The audits show no client-facing deductions in these final orders. Ask the account owner for direct client feedback before declaring satisfaction.'}</p>${leading.affected ? signalEvidence(leading,2) : ''}<span class="client-limitation">Client satisfaction and churn risk remain unverified until direct feedback and account context are reviewed.</span></div></div><div class="client-detail-columns"><div class="panel client-detail-panel"><span class="eyebrow">SERVICE MIX</span><h2>Services requested</h2>${client.services.map(x => `<div class="client-list-row"><span>${h(x.name)}</span><b>${x.count}</b></div>`).join('')}</div><div class="panel client-detail-panel"><span class="eyebrow">PROJECT OWNERS</span><h2>PM contribution</h2>${client.pms.map(x => `<div class="client-list-row"><span>${h(x.name)}</span><b>${x.count}</b></div>`).join('')}</div></div><div class="panel client-detail-panel client-evidence"><span class="eyebrow">SOURCE FINDINGS</span><h2>What needs a closer look</h2>${client.projects.filter(item => item.score < 99.995).sort((a, b) => a.score - b.score).slice(0, 3).map(item => `<a class="client-finding" href="#case/${encodeURIComponent(item.id)}"><b>${h(item.id)} · ${formatScore(item.score)}</b><span>${h(item.conclusion || 'Open the original audit for its findings.')}</span>${icon('arrow-right')}</a>`).join('') || '<p>No score deductions are recorded for these final orders. Confirm satisfaction directly with the client.</p>'}</div><div class="panel client-detail-panel client-evidence"><span class="eyebrow">REVIEW THE SOURCE</span><h2>Orders with ${h(componentLabels[lowest[0]].toLowerCase())} deductions</h2>${evidence.length ? evidence.map(item => `<a class="client-evidence-row" href="#case/${encodeURIComponent(item.id)}"><span><b>${h(item.id)}</b><small>${h(item.name)} · ${dateLabel(item.date)}</small></span><span class="score-chip ${scoreClass(item.score)}">${formatScore(item.score)}</span>${icon('arrow-right')}</a>`).join('') : '<p>No deductions in this component.</p>'}<a class="pm-see-more" href="#projects?client=${encodeURIComponent(client.name)}">See all client projects ${icon('arrow-right')}</a></div>`;
+  $('#client-detail-content').innerHTML = `${header}${financials}<div class="client-profile-grid"><div class="client-profile-stat"><span>Average score</span><strong>${formatScore(client.average)}</strong><small>Equal-weight Final orders</small></div><div class="client-profile-stat"><span>Projects</span><strong>${client.finance.projects}</strong><small>${client.count} with published scores</small></div><div class="client-profile-stat"><span>Lead PM</span><strong class="client-money">${h(client.pms[0].name)}</strong><small>${client.pms[0].count} Final projects</small></div></div><div class="client-detail-columns"><div class="panel client-detail-panel"><span class="eyebrow">SCORE BREAKDOWN</span><h2>Average component result</h2>${Object.entries(client.components).map(([key, value]) => `<div class="client-component"><span>${componentLabels[key]}</span><div class="pm-bar-track"><span class="pm-bar-fill ${value < 99.995 ? 'client-deducted' : ''}" style="width:${Math.max(0,Math.min(100,value))}%"></span></div><b>${formatScore(value)}</b></div>`).join('')}<p class="client-method">Each component is shown as a percentage of its current Sheet weight: 28 / 28 / 39 / 5 points.</p></div><div class="panel client-detail-panel"><span class="eyebrow">CLIENT EXPERIENCE SIGNALS</span><h2>What the audits can tell us</h2><div class="insight-summary ${healthClass}"><strong>${h(health)}</strong><span>In the latest ${recent.length} final orders: ${recentQuality} quality, ${recentDeadline} deadline, and ${recentCommunication} communication deductions. These are inspected delivery signals, not a client happiness score.</span></div><div class="insight-bars">${clientFacing.map(signal => signalRow(signal,'client',client.name,signal.observed)).join('')}</div><p><b>Recent score direction:</b> ${h(trend.text)}</p><p><b>Project volume:</b> ${h(volume)}</p><h3>Where to focus</h3><p>${leading.affected ? `${h(leading.label)} has the largest average loss across client communication, deadline, and quality. Review the linked orders and check the underlying client correspondence before contacting the client.` : 'The audits show no client-facing deductions in these final orders. Ask the account owner for direct client feedback before declaring satisfaction.'}</p>${leading.affected ? signalEvidence(leading,2) : ''}<span class="client-limitation">Client satisfaction and churn risk remain unverified until direct feedback and account context are reviewed.</span></div></div><div class="client-detail-columns"><div class="panel client-detail-panel"><span class="eyebrow">SERVICE MIX</span><h2>Services requested</h2>${client.services.map(x => `<div class="client-list-row"><span>${h(x.name)}</span><b>${x.count}</b></div>`).join('')}</div><div class="panel client-detail-panel"><span class="eyebrow">PROJECT OWNERS</span><h2>PM contribution</h2>${client.pms.map(x => `<div class="client-list-row"><span>${h(x.name)}</span><b>${x.count}</b></div>`).join('')}</div></div><div class="panel client-detail-panel client-evidence"><span class="eyebrow">SOURCE FINDINGS</span><h2>What needs a closer look</h2>${client.projects.filter(item => item.score < 99.995).sort((a, b) => a.score - b.score).slice(0, 3).map(item => `<a class="client-finding" href="#case/${encodeURIComponent(item.id)}"><b>${h(item.id)} · ${formatScore(item.score)}</b><span>${h(item.conclusion || 'Open the original audit for its findings.')}</span>${icon('arrow-right')}</a>`).join('') || '<p>No score deductions are recorded for these final orders. Confirm satisfaction directly with the client.</p>'}</div><div class="panel client-detail-panel client-evidence"><span class="eyebrow">REVIEW THE SOURCE</span><h2>Orders with ${h(componentLabels[lowest[0]].toLowerCase())} deductions</h2>${evidence.length ? evidence.map(item => `<a class="client-evidence-row" href="#case/${encodeURIComponent(item.id)}"><span><b>${h(item.id)}</b><small>${h(item.name)} · ${dateLabel(item.date)}</small></span><span class="score-chip ${scoreClass(item.score)}">${formatScore(item.score)}</span>${icon('arrow-right')}</a>`).join('') : '<p>No deductions in this component.</p>'}<a class="pm-see-more" href="#projects?client=${encodeURIComponent(client.name)}">See all client projects ${icon('arrow-right')}</a></div>`;
   return true;
 }
 
@@ -464,6 +715,13 @@ function renderCaseMap(item) {
   return `<div class="case-map-card"><div class="case-map-heading"><div><span class="eyebrow">REPORT GUIDE</span><h2>Explore the audit</h2><p>Jump to any score and read the supporting findings.</p></div><span class="case-map-count">5 sections</span></div><div class="case-map-list">${rows}</div><div class="case-map-first"><span class="case-map-first-label">START WITH ${h(first[0].toUpperCase())}</span><p>${h(first[2])}</p></div></div>`;
 }
 
+function projectFinancials(item) {
+  const finance = summarizeFinance([item]);
+  finance.revenue = item.revenueUsd;
+  finance.gp = item.grossProfitUsd;
+  return financePanel(finance, ['revenue', 'gp', 'margin', 'expenses'], 'Project financials', item.revenueUsd == null || item.grossProfitUsd == null);
+}
+
 function renderDetail(item) {
   const s = item.scores;
   const rowUrl = '#evidence/' + encodeURIComponent(item.id);
@@ -480,16 +738,16 @@ function renderDetail(item) {
   const actions = hasAudit
     ? `<a href="${h(item.reportUrl)}" target="_blank" rel="noopener noreferrer">Open sample evidence ${icon('arrow-up-right')}</a><a href="${h(rowUrl)}" target="_blank" rel="noopener noreferrer">View sample evidence ${icon('arrow-up-right')}</a>${askAction}${disputeAction}`
     : `<a href="${h(rowUrl)}" target="_blank" rel="noopener noreferrer">View sample evidence ${icon('arrow-up-right')}</a>${askAction}${disputeAction}`;
-  $('#detail-content').innerHTML = `<div class="detail-hero"><span class="eyebrow">FINAL PROJECT EVALUATION</span><h1>${h(item.id)}</h1><h2>${h(item.name)}</h2><p>${h(item.client)} · ${h(item.section)} · ${dateLabel(item.date)}</p></div><div class="detail-layout"><div class="detail-primary"><div class="score-strip">${scoreTile('Total score', item.score, 100, true)}${scoreTile('Communication', s.communication, 28)}${scoreTile('Deadline', s.deadline, 28)}${scoreTile('Quality', s.quality, 39)}${scoreTile('Plunet', s.plunet, 5)}</div><div class="conclusion-card"><h2>Inspection conclusion</h2><p>${h(item.conclusion)}</p></div>${scoreGuide}</div><aside class="side-detail"><div class="detail-card"><h2>Case navigator</h2><p>Source context at a glance</p><dl><div><dt>Order number</dt><dd>${h(item.id)}</dd></div><div><dt>Responsible PM</dt><dd>${h(item.pm)}</dd></div><div><dt>Client</dt><dd>${h(item.client)}</dd></div><div><dt>Service${hasAudit ? ' from report' : ''}</dt><dd>${h(item.section)}</dd></div></dl><details class="case-nav-more"><summary>More case details ${icon('chevron-down')}</summary><dl><div><dt>Scope</dt><dd>${h(item.scope)}</dd></div><div><dt>Order price</dt><dd>${h(item.price)}</dd></div><div><dt>Project ownership</dt><dd>${h(item.ownership)}</dd></div><div><dt>Evaluation</dt><dd>Final · version ${h(item.version)}</dd></div><div><dt>Last evaluated</dt><dd>${h(item.evaluated)}</dd></div></dl></details><div class="info-note">${window.pulsesDemo ? `Fictional demo records.` : `Read-only snapshot generated ${snapshotDate}. The app does not sync automatically with Sheets or Docs.`} ${hasAudit ? 'Open the sample evidence' : 'Open the Sheet row'} to explore the fictional source timeline.</div></div></aside>${reportPanel}<div class="source-actions">${actions}</div></div>`;
+  $('#detail-content').innerHTML = `<div class="detail-hero"><span class="eyebrow">FINAL PROJECT EVALUATION</span><h1>${h(item.id)}</h1><h2>${h(item.name)}</h2><p>${h(item.client)} · ${h(item.section)} · ${dateLabel(item.date)}</p></div><div class="detail-layout"><div class="detail-primary"><div class="score-strip">${scoreTile('Total score', item.score, 100, true)}${scoreTile('Communication', s.communication, 28)}${scoreTile('Deadline', s.deadline, 28)}${scoreTile('Quality', s.quality, 39)}${scoreTile('Plunet', s.plunet, 5)}</div><div class="conclusion-card"><h2>Inspection conclusion</h2><p>${h(item.conclusion)}</p></div>${projectFinancials(item)}${scoreGuide}</div><aside class="side-detail"><div class="detail-card"><h2>Case navigator</h2><p>Source context at a glance</p><dl><div><dt>Order number</dt><dd>${h(item.id)}</dd></div><div><dt>Responsible PM</dt><dd>${h(item.pm)}</dd></div><div><dt>Client</dt><dd>${h(item.client)}</dd></div><div><dt>Service${hasAudit ? ' from report' : ''}</dt><dd>${h(item.section)}</dd></div></dl><details class="case-nav-more"><summary>More case details ${icon('chevron-down')}</summary><dl><div><dt>Scope</dt><dd>${h(item.scope)}</dd></div><div><dt>Order price</dt><dd>${h(item.price)}</dd></div><div><dt>Project ownership</dt><dd>${h(item.ownership)}</dd></div><div><dt>Evaluation</dt><dd>Final · version ${h(item.version)}</dd></div><div><dt>Last evaluated</dt><dd>${h(item.evaluated)}</dd></div></dl></details><div class="info-note">${window.pulsesDemo ? `Fictional demo records.` : `Read-only snapshot generated ${snapshotDate}. The app does not sync automatically with Sheets or Docs.`} ${hasAudit ? 'Open the sample evidence' : 'Open the Sheet row'} to explore the fictional source timeline.</div></div></aside>${reportPanel}<div class="source-actions">${actions}</div></div>`;
   if (hasAudit) renderFullReport(item);
 }
 
 function renderNonFinalDetail(item) {
   const rowUrl = '#evidence/' + encodeURIComponent(item.id);
-  $('#detail-content').innerHTML = `<div class="detail-hero"><span class="eyebrow">PROJECT STATUS</span><h1>${h(item.id)}</h1><h2>${h(item.name)}</h2><p>${h(item.client)} · ${dateLabel(item.date)}</p></div><div class="audit-card full-report-card"><div class="report-intro"><div><span class="eyebrow">SHEET STATUS</span><h2>${h(item.status)}</h2><p>This Sheet row is not Final. It is excluded from score dashboards and PDFs. Open the Sheet row for the current evaluation status.</p></div><a href="${h(rowUrl)}" target="_blank" rel="noopener noreferrer">View sample evidence ${icon('arrow-up-right')}</a></div></div>`;
+  $('#detail-content').innerHTML = `<div class="detail-hero"><span class="eyebrow">PROJECT STATUS</span><h1>${h(item.id)}</h1><h2>${h(item.name)}</h2><p>${h(item.client)} · ${dateLabel(item.date)}</p></div><div class="audit-card full-report-card"><div class="report-intro"><div><span class="eyebrow">SHEET STATUS</span><h2>${h(item.status)}</h2><p>A published score is pending. Financial summaries include this project when both USD figures are available.</p></div><a href="${h(rowUrl)}" target="_blank" rel="noopener noreferrer">View sample evidence ${icon('arrow-up-right')}</a></div></div>${projectFinancials(item)}`;
 }
 
-async function navigate() {
+async function navigate(scroll = true) {
   const [routePath, routeQuery = ''] = location.hash.slice(1).split('?');
   const route = decodeURIComponent(routePath) || 'overview';
   let view = route === 'projects' ? 'projects' : route === 'pms' ? 'pms' : route === 'export' ? 'export' : route === 'clients' ? 'clients' : (route === 'instructions' || route === 'ask') ? 'instructions' : route === 'disputes' ? 'disputes' : 'overview';
@@ -525,7 +783,6 @@ async function navigate() {
     const requestedClient = params.get('client');
     const requestedPM = params.get('pm');
     if (routeQuery) {
-      state.month = 'All months';
       state.client = requestedClient && allCases.some(item => item.client === requestedClient) ? requestedClient : 'all';
       state.pm = requestedPM && allCases.some(item => item.pm === requestedPM) ? requestedPM : 'all';
       state.section = 'all';
@@ -550,8 +807,14 @@ async function navigate() {
   closeFilters();
   document.body.classList.remove('menu-open');
   $('#menu-button').setAttribute('aria-expanded', 'false');
-  document.querySelector('.view:not(.hidden)')?.animate?.(matchMedia('(prefers-reduced-motion: reduce)').matches?[]:[{opacity:0,transform:'translateY(10px)'},{opacity:1,transform:'translateY(0)'}],{duration:280,easing:'ease-out'});
-  window.scrollTo({ top: 0, behavior: 'instant' });
+  if (scroll) document.querySelector('.view:not(.hidden)')?.animate?.(matchMedia('(prefers-reduced-motion: reduce)').matches?[]:[{opacity:0,transform:'translateY(10px)'},{opacity:1,transform:'translateY(0)'}],{duration:280,easing:'ease-out'});
+  if (scroll) {
+    periodExpanded = false;
+    periodMode = financePeriod.mode === 'year' ? 'quarter' : financePeriod.mode;
+  }
+  renderPeriodControl(view);
+  document.querySelector('.nav-count').textContent = selectedProjects().length;
+  if (scroll) window.scrollTo({ top: 0, behavior: 'instant' });
 }
 
 async function startPulses() {
@@ -566,6 +829,45 @@ async function startPulses() {
     document.querySelector('.main-area').innerHTML = '<main class="audit-card"><h1>Pulses is temporarily unavailable</h1><p>' + h(error.message) + '</p></main>';
   }
 }
+for (const field of ['week', 'start', 'end']) $(`#finance-${field}`).value = financePeriod[field];
+function currentPulseView() {
+  return document.querySelector('.view:not(.hidden)').id.replace(/-view$/, '');
+}
+
+$('#period-badge').addEventListener('click', () => {
+  const view = currentPulseView();
+  const inline = view === 'overview' || view === 'projects';
+  periodExpanded = !periodExpanded;
+  renderPeriodControl(view);
+  if (inline || periodExpanded) {
+    $('#finance-period').scrollIntoView({ block: 'nearest' });
+    $('#finance-period [data-period-mode][aria-pressed="true"]').focus({ preventScroll: true });
+  }
+});
+$('#finance-period').addEventListener('click', event => {
+  const mode = event.target.closest('[data-period-mode]')?.dataset.periodMode;
+  const option = event.target.closest('[data-period-option]')?.dataset.periodOption;
+  if (mode) {
+    periodMode = mode;
+    $('#finance-period-error').hidden = true;
+    if (mode === 'custom') renderPeriodControl(currentPulseView());
+    else if (mode === 'quarter') applyPeriod(financePeriod.mode === 'quarter' ? 'quarter' : 'year');
+    else applyPeriod(mode);
+  }
+  if (option) {
+    if (option === 'all') applyPeriod('year');
+    else applyPeriod(periodMode, { [periodMode]: Number(option) });
+  }
+});
+$('#finance-week').addEventListener('change', event => {
+  if (event.target.value) applyPeriod('week', { week: event.target.value });
+});
+$('#finance-apply').addEventListener('click', () => {
+  const start = $('#finance-start').value, end = $('#finance-end').value;
+  const valid = start && end && start <= end;
+  $('#finance-period-error').hidden = Boolean(valid);
+  if (valid) applyPeriod('custom', { start, end });
+});
 startPulses();
 window.addEventListener('hashchange', navigate);
 document.addEventListener('click', event => {
@@ -602,8 +904,6 @@ document.addEventListener('click', event => {
   if (auditTarget) { document.getElementById(auditTarget.dataset.auditTarget)?.scrollIntoView({ behavior: 'smooth', block: 'start' }); return; }
   const open = event.target.closest('[data-open]');
   if (open) location.hash = `case/${open.dataset.open}`;
-  const month = event.target.closest('[data-month]');
-  if (month) { state.month = month.dataset.month; renderProjects(); }
 });
 document.addEventListener('focusin', event => {
   if (!event.target.closest('.filter-dropdown')) closeFilters();
@@ -634,7 +934,6 @@ document.addEventListener('keydown', event => { const row = event.target.closest
 ['#view-projects', '#hero-browse', '#all-projects', '#back-to-projects'].forEach(selector => $(selector).addEventListener('click', () => { location.hash = 'projects'; }));
 $('#search-input').addEventListener('input', event => { state.query = event.target.value.trim().toLowerCase(); renderProjects(); });
 $('#reset-filters').addEventListener('click', () => {
-  state.month = 'All months';
   state.client = 'all';
   state.pm = 'all';
   state.section = 'all';
@@ -644,7 +943,8 @@ $('#reset-filters').addEventListener('click', () => {
   history.replaceState(null,'',`${location.pathname}${location.search}#projects`);
   closeFilters();
   renderFilterMenus();
-  renderProjects();
+  periodMode = 'quarter';
+  applyPeriod('year');
 });
 $('#menu-button').addEventListener('click', () => { const isOpen = document.body.classList.toggle('menu-open'); $('#menu-button').setAttribute('aria-expanded', String(isOpen)); });
 

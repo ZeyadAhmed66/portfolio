@@ -95,13 +95,13 @@ function renderExportLibrary() {
 }
 function renderExport() {
   if (!exportState.ready) return;
-  document.querySelector('#export-snapshot-note').innerHTML = '<strong>' + (window.pulsesLive ? 'Fictional demo dataset:' : 'Fictional demo dataset:') + '</strong> ' + cases.length + ' fictional Final orders ' + (window.pulsesLive ? 'as of ' : 'captured ') + exportEscape(snapshotDate) + '. Available fictional audits are included. Sheet-only orders have scores but no verified audit explanation here. Reports describe only the selected rows; client sentiment and capacity need their own evidence.';
+  document.querySelector('#export-snapshot-note').innerHTML = '<strong>' + (window.pulsesLive ? 'Fictional demo dataset:' : 'Fictional demo dataset:') + '</strong> ' + cases.length + ' fictional Final orders ' + (window.pulsesLive ? 'as of ' : 'captured ') + exportEscape(snapshotDate) + '. Reports include paired USD financial figures for the selected period and subject, along with any published scores and available fictional audits. Sheet-only orders have scores but no verified audit explanation here. Reports describe only the selected rows; client sentiment and capacity need their own evidence.';
   renderExportLibrary();
 }
 function exportFormSpec() {
   const type = document.querySelector('#export-type').value;
   const preset = document.querySelector('#export-period').value;
-  const range = exportPresets(preset);
+  const range = preset === 'dashboard' ? selectedPulseRange() : exportPresets(preset);
   if (!range.start || !range.end || range.start > range.end) throw new Error('Choose a valid start and end date.');
   let subject = 'all';
   if (type === 'pm' && !document.querySelector('#export-all-pms').checked) {
@@ -155,7 +155,27 @@ async function ensureExportReports(rows) {
     showExportProgress('Loading source audits', count + ' of ' + linked.length + ' linked audits loaded', 10 + Math.round(count / linked.length * 65));
   }
 }
-function createExportPdf(spec, rows) {
+function exportFinance(spec) {
+  return summarizeFinance(allCases.filter(item => exportMatches(item, spec)));
+}
+
+async function createExportPdf(spec, rows) {
+  const finance = exportFinance(spec);
+  if (location.protocol === 'file:') {
+    if (!window.jspdf) {
+      await new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        script.src = 'vendor/jspdf.umd.min.js';
+        script.onload = resolve;
+        script.onerror = () => {
+          script.remove();
+          reject(new Error('The local PDF library could not be loaded.'));
+        };
+        document.head.append(script);
+      });
+    }
+    return buildExportPdf(spec, rows, finance).output('blob');
+  }
   return new Promise((resolve, reject) => {
     let worker;
     try { worker = new Worker('export-worker.js'); }
@@ -180,7 +200,7 @@ function createExportPdf(spec, rows) {
       if (reportData[item.id]) reports[item.id] = reportData[item.id];
       if (reportRich[item.id]) rich[item.id] = reportRich[item.id];
     }
-    try { worker.postMessage({ spec, rows, allCases: cases, reports, rich, capturedAt: snapshotDate }); }
+    try { worker.postMessage({ spec, rows, allCases: cases, finance, reports, rich, capturedAt: snapshotDate }); }
     catch (error) {
       clearTimeout(timeout);
       worker.terminate();
@@ -204,7 +224,7 @@ async function runExportJob(spec, download = false) {
   exportError('');
   try {
     const rows = exportCases(spec);
-    if (!rows.length) throw new Error(download ? 'The selected orders are no longer available.' : 'No selected final order matches this report. Choose another time range or subject.');
+    if (!rows.length && !exportFinance(spec).count) throw new Error('No published scores or paired financial figures match this report. Choose another time range or subject.');
     setExportBusy(true);
     showExportProgress(download ? 'Preparing download' : 'Preparing report', rows.length + ' final orders selected. Please keep this page open.', 10);
     document.querySelector('#export-progress').scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -290,8 +310,6 @@ document.querySelector('#export-form').addEventListener('submit', async event =>
   exportError('');
   try {
     const spec = exportFormSpec();
-    const rows = exportCases(spec);
-    if (!rows.length) throw new Error('No selected final order matches this report. Choose another time range or subject.');
     await runExportJob(spec);
   } catch (error) {
     const message = error.message || 'Could not create this report.';

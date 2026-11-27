@@ -19,7 +19,7 @@ function exportPresets(preset) {
     return { start: exportDate(new Date(Date.UTC(year, currentQuarterStart - 3, 1))), end: exportDate(new Date(Date.UTC(year, currentQuarterStart, 0))) };
   }
   if (preset === 'sample') {
-    const dates = cases.map(item => item.date).sort();
+    const dates = allCases.map(item => item.date).sort();
     return { start: dates[0], end: dates[dates.length - 1] };
   }
   return { start: document.querySelector('#export-start').value, end: document.querySelector('#export-end').value };
@@ -87,7 +87,7 @@ function pmAuditCategory(item, index) {
   return { notes, links: links.slice(0, deducted ? 8 : 3) };
 }
 
-function buildExportPdf(spec, rows) {
+function buildExportPdf(spec, rows, finance) {
   const { jsPDF } = window.jspdf;
   if (!jsPDF) throw new Error('The PDF generator is unavailable.');
   const pdf = new jsPDF({ unit: 'pt', format: 'a4', compress: true });
@@ -204,8 +204,12 @@ function buildExportPdf(spec, rows) {
   }
   function chapterIntro() {
     page(exportTypes[spec.type] + ' report', exportSubjectLabel(spec) + ' | ' + exportReportDates(spec));
-    para('Fictional portfolio demonstration. This report uses the selected final evaluations captured ' + snapshotDate + '.', { size: 9, color: color.muted, after: 17 });
-    metricRow([['Orders', String(rows.length)], ['Average score', exportScore(exportAverage(rows))], ['Clients', String(new Set(rows.map(item => item.client)).size)]]);
+    para('Fictional portfolio demonstration. This report uses the selected project records captured ' + snapshotDate + '.', { size: 9, color: color.muted, after: 17 });
+    metricRow([['Total projects', String(finance.projects)], ['Scored projects', String(rows.length)], ['Average score', exportScore(exportAverage(rows))]]);
+    section('Financial summary | USD');
+    metricRow([['Total revenue', financeMoney(finance.revenue)], ['Total GP', financeMoney(finance.gp)], ['Total expenses', financeMoney(finance.expenses)]]);
+    metricRow([['GP margin', finance.margin == null ? 'Pending' : financePercent(finance.margin)], ['Avg. revenue / project', financeMoney(finance.avgRevenue)], ['Avg. GP / project', financeMoney(finance.avgGp)]]);
+    para(finance.count + ' of ' + finance.projects + ' projects have paired USD figures. Per-project financial averages use that count. GP margin uses total GP divided by total revenue.', { size: 9, color: color.muted });
   }
   function priorComparison() {
     const priorRange = exportPriorRange(spec);
@@ -241,7 +245,8 @@ function buildExportPdf(spec, rows) {
   }
 
   chapterIntro();
-  if (spec.type === 'pm') {
+  if (!rows.length) para('No published scores are available for the selected period and subject.');
+  else if (spec.type === 'pm') {
     const names = [...new Set(rows.map(item => item.pm))].sort();
     const leaders = [...new Set(cases.filter(item => item.date >= spec.start && item.date <= spec.end).map(item => item.pm))].map(name => {
       const list = cases.filter(item => item.pm === name && item.date >= spec.start && item.date <= spec.end);
@@ -249,7 +254,7 @@ function buildExportPdf(spec, rows) {
     });
     const best = Math.max(...leaders.map(item => item.average)), most = Math.max(...leaders.map(item => item.count));
     if (names.length > 1) para('PMs in this report: ' + names.join(', '), { size: 9, bold: true, after: 8 });
-    para('The PM average here is a simple average of selected orders. It is not the official PM-period score, which requires the complete eligible cohort and approved USD price weighting.', { size: 9, color: color.muted });
+    para('Each selected Final project contributes equally to the average score.', { size: 9, color: color.muted });
     for (const name of names) {
       const pmRows = rows.filter(item => item.pm === name);
       const leader = leaders.find(item => item.name === name);
